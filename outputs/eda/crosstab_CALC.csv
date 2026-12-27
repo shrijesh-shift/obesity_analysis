@@ -1,0 +1,5 @@
+CALC,Insufficient_Weight,Normal_Weight,Obesity_Type_I,Obesity_Type_II,Obesity_Type_III,Overweight_Level_I,Overweight_Level_II
+Always,0,1,0,0,0,0,0
+Frequently,1,18,14,2,0,16,19
+Sometimes,154,161,172,224,323,224,143
+no,117,107,165,71,1,50,128

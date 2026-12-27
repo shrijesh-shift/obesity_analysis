@@ -1,0 +1,17 @@
+feature,description,expected_values
+Gender,Self-reported gender.,"Female, Male"
+Age,Age in years.,Numeric or questionnaire-scale value
+Height,Height in metres.,Numeric or questionnaire-scale value
+Weight,Weight in kilograms.,Numeric or questionnaire-scale value
+family_history_with_overweight,Whether a family member has experienced overweight.,"no, yes"
+FAVC,Whether high-calorie food is consumed frequently.,"no, yes"
+FCVC,Frequency of vegetable consumption.,Numeric or questionnaire-scale value
+NCP,Number of main meals per day.,Numeric or questionnaire-scale value
+CAEC,Frequency of eating food between meals.,"no, Sometimes, Frequently, Always"
+SMOKE,Whether the person smokes.,"no, yes"
+CH2O,Daily water-consumption category.,Numeric or questionnaire-scale value
+SCC,Whether daily calorie consumption is monitored.,"no, yes"
+FAF,Frequency of physical activity.,Numeric or questionnaire-scale value
+TUE,Time using technological devices.,Numeric or questionnaire-scale value
+CALC,Frequency of alcohol consumption.,"no, Sometimes, Frequently, Always"
+MTRANS,Main mode of transportation.,"Automobile, Motorbike, Bike, Public_Transportation, Walking"

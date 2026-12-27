@@ -1,0 +1,45 @@
+{
+  "records_raw": 2111,
+  "input_features": 16,
+  "target": "NObeyesdad",
+  "classes": [
+    "Insufficient_Weight",
+    "Normal_Weight",
+    "Obesity_Type_I",
+    "Obesity_Type_II",
+    "Obesity_Type_III",
+    "Overweight_Level_I",
+    "Overweight_Level_II"
+  ],
+  "missing_cells": 0,
+  "duplicate_rows": 24,
+  "duplicate_percent": 1.137,
+  "numeric_features": [
+    "Age",
+    "Height",
+    "Weight",
+    "FCVC",
+    "NCP",
+    "CH2O",
+    "FAF",
+    "TUE"
+  ],
+  "categorical_features": [
+    "Gender",
+    "family_history_with_overweight",
+    "FAVC",
+    "CAEC",
+    "SMOKE",
+    "SCC",
+    "CALC",
+    "MTRANS"
+  ],
+  "unexpected_target_labels": [],
+  "iqr_outlier_features": [
+    "Age",
+    "Height",
+    "Weight",
+    "NCP"
+  ],
+  "range_violations": 0
+}

@@ -1,0 +1,5 @@
+actual_class,predicted_class,count
+Normal_Weight,Overweight_Level_I,2
+Overweight_Level_I,Normal_Weight,2
+Obesity_Type_I,Overweight_Level_I,1
+Obesity_Type_III,Obesity_Type_II,1

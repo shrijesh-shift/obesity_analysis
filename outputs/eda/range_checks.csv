@@ -1,0 +1,9 @@
+feature,expected_min,expected_max,out_of_range_count
+Age,0.0,120.0,0
+Height,0.5,2.5,0
+Weight,20.0,300.0,0
+FCVC,1.0,3.0,0
+NCP,1.0,5.0,0
+CH2O,1.0,3.0,0
+FAF,0.0,3.0,0
+TUE,0.0,2.0,0

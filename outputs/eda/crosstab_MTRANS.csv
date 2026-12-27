@@ -1,0 +1,6 @@
+MTRANS,Insufficient_Weight,Normal_Weight,Obesity_Type_I,Obesity_Type_II,Obesity_Type_III,Overweight_Level_I,Overweight_Level_II
+Automobile,46,45,110,95,1,66,94
+Bike,0,4,0,1,0,2,0
+Motorbike,0,6,3,0,0,1,1
+Public_Transportation,220,200,236,200,323,212,189
+Walking,6,32,2,1,0,9,6
