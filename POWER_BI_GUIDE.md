@@ -11,15 +11,15 @@ The notebook generates the CSV source tables under `outputs/powerbi/`. Run the e
 
 | CSV | Purpose |
 |---|---|
-| `obesity_records_clean.csv` | Feature-level EDA, slicers, target distribution |
+| `obesity_records_clean.csv` | Source records for EDA, slicers, and target distribution; exact duplicate rows are retained |
 | `overview_metrics.csv` | Record/feature/class and data-quality KPI cards |
-| `model_comparison.csv` | Five-fold CV means, standard deviations, and fold fit time |
+| `model_comparison.csv` | Nested outer-CV means/standard deviations, tuning status, outer-fold fit/search time, and evaluation time |
 | `class_metrics.csv` | Per-class precision, recall, F1, and support |
 | `confusion_matrix.csv` | Long-form actual/predicted/count matrix |
 | `test_predictions.csv` | Actual class, predicted class, and correctness only |
-| `feature_importance.csv` | Permutation importance mean and standard deviation |
+| `feature_importance.csv` | Training-only outer-fold permutation importance mean and standard deviation (macro-F1, 10 repeats per fold) |
 
-Optional association results are in `outputs/eda/numeric_association_tests.csv` and `outputs/eda/categorical_association_tests.csv`.
+Association results are in `outputs/eda/numeric_association_tests.csv` and `outputs/eda/categorical_association_tests.csv`. These contain raw and Benjamini-Hochberg adjusted p-values, effect sizes, and test methods. Categorical tables with expected cells below five use seeded Monte Carlo p-values; consult `test_method` and `expected_count_below_5_cells` before interpretation.
 
 ## Suggested relationships
 
@@ -56,17 +56,17 @@ State that these are observational patterns and do not establish causation.
 
 Suggested visuals:
 
-- Clustered bar chart comparing CV accuracy, macro-F1, and weighted-F1 by model. Macro-F1 is the selection metric.
-- Card for the selected model and final test metrics. These can be read from `outputs/model_comparison/final_test_metrics.json` or shown in the notebook.
+- Clustered bar chart comparing nested outer-CV accuracy, macro-F1, weighted-F1, and balanced accuracy by model. Macro-F1 is the selection metric; tuning is conducted within inner folds.
+- Card for the selected model and final test metrics, plus final fit/evaluation times. These can be read from `outputs/model_comparison/final_test_metrics.json` or shown in the notebook.
 - Matrix visual with rows = actual class, columns = predicted class, values = sum of count from `confusion_matrix.csv`.
 - Per-class precision/recall/F1 chart using `class_metrics.csv`.
-- Top-10 horizontal bar chart using `feature_importance.csv`.
+- Top-10 horizontal bar chart using `feature_importance.csv`. Importance is aggregated from outer validation folds of the training split; the final test set is not used.
 - Correct/incorrect counts from `test_predictions.csv`.
 
 ## Interpretation and caveats
 
 - Do not choose the model based solely on test accuracy; the workflow selects using training-only cross-validation macro-F1.
-- The test predictions contain no individual input features. They are for aggregate error analysis only.
+- The test predictions contain no individual input features. They are for aggregate error analysis only. They are produced only after CV selection and final training.
 - Permutation importance is predictive contribution, not causation.
 - Height and weight could make target classes easy to infer by construction. Report this limitation alongside model results.
 - Avoid describing the dashboard as medical screening or diagnosis.

@@ -1,9 +1,9 @@
-feature,test,statistic,p_value,effect_size_epsilon_squared
-Weight,Kruskal-Wallis,1822.167213149714,0.0,0.8631973446529059
-FCVC,Kruskal-Wallis,650.0590965114836,3.689340603169792e-137,0.30611173788568613
-Age,Kruskal-Wallis,541.7733928903191,8.37826915041526e-114,0.25464514871212884
-NCP,Kruskal-Wallis,230.9507877671687,4.798925763229053e-47,0.10691577365359729
-Height,Kruskal-Wallis,219.29261903258998,1.472624966522894e-44,0.10137481893183935
-CH2O,Kruskal-Wallis,94.74746928812544,3.1204932823591755e-18,0.042180356125534904
-FAF,Kruskal-Wallis,88.42034913926483,6.447924413519321e-17,0.03917316974299659
-TUE,Kruskal-Wallis,45.03704041237789,4.601563134080257e-08,0.01855372643173854
+feature,test,test_method,statistic,p_value_raw,p_value_underflow,effect_size_epsilon_squared,asymptotic_p_value,effect_size_cramers_v,minimum_expected_count,expected_count_below_5_cells,p_value_adjusted,p_value,p_value_adjustment
+Weight,Kruskal-Wallis,Asymptotic,1822.167213149714,0.0,True,0.8631973446529059,,,,,0.0,0.0,Benjamini-Hochberg across numeric and categorical tests
+FCVC,Kruskal-Wallis,Asymptotic,650.0590965114836,3.689340603169792e-137,False,0.30611173788568613,,,,,1.4757362412679168e-136,3.689340603169792e-137,Benjamini-Hochberg across numeric and categorical tests
+Age,Kruskal-Wallis,Asymptotic,541.7733928903191,8.37826915041526e-114,False,0.25464514871212884,,,,,2.2342051067774028e-113,8.37826915041526e-114,Benjamini-Hochberg across numeric and categorical tests
+NCP,Kruskal-Wallis,Asymptotic,230.9507877671687,4.798925763229053e-47,False,0.10691577365359729,,,,,9.597851526458106e-47,4.798925763229053e-47,Benjamini-Hochberg across numeric and categorical tests
+Height,Kruskal-Wallis,Asymptotic,219.29261903258998,1.472624966522894e-44,False,0.10137481893183935,,,,,2.617999940485145e-44,1.472624966522894e-44,Benjamini-Hochberg across numeric and categorical tests
+CH2O,Kruskal-Wallis,Asymptotic,94.74746928812544,3.1204932823591755e-18,False,0.042180356125534904,,,,,4.538899319795165e-18,3.1204932823591755e-18,Benjamini-Hochberg across numeric and categorical tests
+FAF,Kruskal-Wallis,Asymptotic,88.42034913926483,6.447924413519321e-17,False,0.03917316974299659,,,,,8.597232551359096e-17,6.447924413519321e-17,Benjamini-Hochberg across numeric and categorical tests
+TUE,Kruskal-Wallis,Asymptotic,45.03704041237789,4.601563134080257e-08,False,0.01855372643173854,,,,,5.663462318868009e-08,4.601563134080257e-08,Benjamini-Hochberg across numeric and categorical tests

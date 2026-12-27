@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
-from scipy.stats import chi2_contingency, kruskal
+from scipy.stats import MonteCarloMethod, chi2_contingency, kruskal
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier
@@ -32,7 +32,7 @@ from sklearn.metrics import (
     precision_score,
     recall_score,
 )
-from sklearn.model_selection import GridSearchCV, StratifiedKFold, cross_validate
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -55,6 +55,16 @@ EXPECTED_CLASSES = [
     "Obesity_Type_II",
     "Obesity_Type_III",
 ]
+OBESITY_CLASS_ORDER = [
+    "Insufficient_Weight",
+    "Normal_Weight",
+    "Overweight_Level_I",
+    "Overweight_Level_II",
+    "Obesity_Type_I",
+    "Obesity_Type_II",
+    "Obesity_Type_III",
+]
+MONTE_CARLO_RESAMPLES = 9999
 
 FEATURE_DESCRIPTIONS = {
     "Gender": "Self-reported gender.",
@@ -295,7 +305,9 @@ def inspect_data(
     if len(numeric) > 1:
         for method in ("pearson", "spearman"):
             correlation = X[numeric].corr(method=method)
-            correlation.to_csv(paths["eda"] / f"{method}_correlation.csv")
+            correlation.to_csv(
+                paths["eda"] / f"{method}_correlation.csv", index_label="feature"
+            )
             fig, ax = plt.subplots(figsize=(11, 8))
             sns.heatmap(correlation, cmap="vlag", center=0, annot=True, fmt=".2f", ax=ax)
             ax.set_title(f"{method.title()} correlations between numeric features")
@@ -369,7 +381,7 @@ def inspect_data(
 def statistical_analysis(
     X: pd.DataFrame, y: pd.Series, results: dict[str, Any], paths: dict[str, Path]
 ) -> dict[str, pd.DataFrame]:
-    """Run group summaries, Kruskal-Wallis and chi-square association tests."""
+    """Run association tests and adjust their p-values across all tested features."""
     data = X.copy()
     data[TARGET] = y
     numeric = results["numeric"]
@@ -392,30 +404,104 @@ def statistical_analysis(
             k = len(samples)
             epsilon_squared = max(0.0, (statistic - k + 1) / (n - k))
             numeric_tests.append(
-                {"feature": column, "test": "Kruskal-Wallis", "statistic": statistic,
-                 "p_value": p_value, "effect_size_epsilon_squared": epsilon_squared}
+                {
+                    "feature": column,
+                    "test": "Kruskal-Wallis",
+                    "test_method": "Asymptotic",
+                    "statistic": statistic,
+                    "p_value_raw": float(p_value),
+                    "p_value_underflow": bool(p_value == 0),
+                    "effect_size_epsilon_squared": epsilon_squared,
+                }
             )
-    numeric_test_table = pd.DataFrame(numeric_tests).sort_values("p_value")
-    numeric_test_table.to_csv(paths["eda"] / "numeric_association_tests.csv", index=False)
+    numeric_test_table = pd.DataFrame(numeric_tests)
 
     categorical_tests = []
-    for column in categorical:
+    for index, column in enumerate(categorical):
         table = pd.crosstab(X[column].fillna("Missing"), y)
-        statistic, p_value, _, expected = chi2_contingency(table)
+        _, asymptotic_p_value, _, expected = chi2_contingency(table, correction=False)
+        small_expected_cells = int((expected < 5).sum())
+        if small_expected_cells:
+            test_method = f"Monte Carlo ({MONTE_CARLO_RESAMPLES} resamples)"
+            result = chi2_contingency(
+                table,
+                correction=False,
+                method=MonteCarloMethod(
+                    n_resamples=MONTE_CARLO_RESAMPLES,
+                    rng=np.random.default_rng(RANDOM_STATE + index),
+                ),
+            )
+            statistic, p_value = result.statistic, result.pvalue
+        else:
+            test_method = "Pearson chi-square asymptotic"
+            statistic, p_value = chi2_contingency(table, correction=False)[:2]
         n = table.to_numpy().sum()
         denominator = n * min(table.shape[0] - 1, table.shape[1] - 1)
         cramers_v = float(np.sqrt(statistic / denominator)) if denominator > 0 else np.nan
         categorical_tests.append(
-            {"feature": column, "test": "Chi-square", "statistic": statistic,
-             "p_value": p_value, "effect_size_cramers_v": cramers_v,
-             "minimum_expected_count": float(expected.min()),
-             "expected_count_below_5_cells": int((expected < 5).sum())}
+            {
+                "feature": column,
+                "test": "Pearson chi-square",
+                "test_method": test_method,
+                "statistic": float(statistic),
+                "p_value_raw": float(p_value),
+                "asymptotic_p_value": float(asymptotic_p_value),
+                "p_value_underflow": bool(p_value == 0),
+                "effect_size_cramers_v": cramers_v,
+                "minimum_expected_count": float(expected.min()),
+                "expected_count_below_5_cells": small_expected_cells,
+            }
         )
-    categorical_test_table = pd.DataFrame(categorical_tests).sort_values("p_value")
-    categorical_test_table.to_csv(paths["eda"] / "categorical_association_tests.csv", index=False)
+
+    all_tests = pd.concat(
+        [numeric_test_table, pd.DataFrame(categorical_tests)],
+        keys=["numeric", "categorical"],
+        names=["feature_type", "row"],
+    ).reset_index(level="feature_type")
+    all_tests["p_value_adjusted"] = _benjamini_hochberg(
+        all_tests["p_value_raw"].to_numpy(dtype=float)
+    )
+    all_tests["p_value"] = all_tests["p_value_raw"]
+    all_tests["p_value_adjustment"] = "Benjamini-Hochberg across numeric and categorical tests"
+    numeric_test_table = (
+        all_tests.loc[all_tests["feature_type"] == "numeric"]
+        .drop(columns="feature_type")
+        .sort_values("p_value_adjusted")
+        .reset_index(drop=True)
+    )
+    categorical_test_table = (
+        all_tests.loc[all_tests["feature_type"] == "categorical"]
+        .drop(columns="feature_type")
+        .sort_values("p_value_adjusted")
+        .reset_index(drop=True)
+    )
+    numeric_test_table.to_csv(paths["eda"] / "numeric_association_tests.csv", index=False)
+    categorical_test_table.to_csv(
+        paths["eda"] / "categorical_association_tests.csv", index=False
+    )
 
     return {"grouped": grouped, "numeric_tests": numeric_test_table,
             "categorical_tests": categorical_test_table}
+
+
+def _benjamini_hochberg(p_values: np.ndarray) -> np.ndarray:
+    """Return Benjamini-Hochberg adjusted p-values, preserving input order."""
+    values = np.asarray(p_values, dtype=float)
+    adjusted = np.full(values.shape, np.nan, dtype=float)
+    valid = np.isfinite(values)
+    valid_values = values[valid]
+    if not valid_values.size:
+        return adjusted
+    order = np.argsort(valid_values)
+    ranked = valid_values[order]
+    ranks = np.arange(1, len(ranked) + 1, dtype=float)
+    ranked_adjusted = np.minimum.accumulate(
+        (ranked * len(ranked) / ranks)[::-1]
+    )[::-1]
+    restored = np.empty_like(ranked_adjusted)
+    restored[order] = np.clip(ranked_adjusted, 0, 1)
+    adjusted[valid] = restored
+    return adjusted
 
 
 def build_preprocessor(X: pd.DataFrame) -> ColumnTransformer:
@@ -463,57 +549,21 @@ def model_pipelines(X: pd.DataFrame) -> dict[str, Pipeline]:
     }
 
 
-def _score_pipeline(
-    estimator: Pipeline, X_train: pd.DataFrame, y_train: pd.Series, folds: list[Any]
-) -> dict[str, float]:
-    scoring = {
-        "accuracy": "accuracy",
-        "f1_macro": "f1_macro",
-        "f1_weighted": "f1_weighted",
-        "balanced_accuracy": "balanced_accuracy",
-    }
-    scores = cross_validate(
-        estimator, X_train, y_train, cv=folds, scoring=scoring, n_jobs=1, error_score="raise"
-    )
+def _classification_metrics(y_true: pd.Series, y_pred: np.ndarray) -> dict[str, float]:
     return {
-        "cv_accuracy_mean": float(np.mean(scores["test_accuracy"])),
-        "cv_accuracy_std": float(np.std(scores["test_accuracy"])),
-        "cv_macro_f1_mean": float(np.mean(scores["test_f1_macro"])),
-        "cv_macro_f1_std": float(np.std(scores["test_f1_macro"])),
-        "cv_weighted_f1_mean": float(np.mean(scores["test_f1_weighted"])),
-        "cv_weighted_f1_std": float(np.std(scores["test_f1_weighted"])),
-        "cv_balanced_accuracy_mean": float(np.mean(scores["test_balanced_accuracy"])),
-        "cv_balanced_accuracy_std": float(np.std(scores["test_balanced_accuracy"])),
-        "training_time_seconds": float(np.mean(scores["fit_time"])),
+        "accuracy": float(accuracy_score(y_true, y_pred)),
+        "precision_macro": float(
+            precision_score(y_true, y_pred, average="macro", zero_division=0)
+        ),
+        "recall_macro": float(recall_score(y_true, y_pred, average="macro", zero_division=0)),
+        "f1_macro": float(f1_score(y_true, y_pred, average="macro", zero_division=0)),
+        "f1_weighted": float(f1_score(y_true, y_pred, average="weighted", zero_division=0)),
+        "balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
     }
 
 
-def benchmark_models(
-    X_train: pd.DataFrame,
-    y_train: pd.Series,
-    X_test: pd.DataFrame,
-    y_test: pd.Series,
-    paths: dict[str, Path],
-) -> dict[str, Any]:
-    """Cross-validate common models, modestly tune the two strongest, and test once."""
-    X_train = X_train.reset_index(drop=True)
-    y_train = y_train.reset_index(drop=True)
-    X_test = X_test.reset_index(drop=True)
-    y_test = y_test.reset_index(drop=True)
-    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
-    folds = list(cv.split(X_train, y_train))
-    pipelines = model_pipelines(X_train)
-    rows = []
-    fitted = {}
-    for name, estimator in pipelines.items():
-        scores = _score_pipeline(estimator, X_train, y_train, folds)
-        rows.append({"model": name, **scores, "tuned": False})
-        fitted[name] = estimator
-
-    initial = pd.DataFrame(rows).sort_values("cv_macro_f1_mean", ascending=False)
-    top_names = initial.head(2)["model"].tolist()
-    parameter_grids = {
-        "Dummy": {"model__strategy": ["most_frequent", "prior"]},
+def _parameter_grids() -> dict[str, dict[str, list[Any]]]:
+    return {
         "Logistic Regression": {"model__C": [0.1, 1.0, 10.0]},
         "Decision Tree": {
             "model__max_depth": [4, 8, None],
@@ -534,54 +584,182 @@ def benchmark_models(
             "model__hidden_layer_sizes": [(128, 64), (64, 32)],
         },
     }
-    tuned_estimators = {}
+
+
+def _aggregate_outer_results(fold_results: pd.DataFrame) -> pd.DataFrame:
+    metric_names = [
+        "accuracy",
+        "f1_macro",
+        "f1_weighted",
+        "balanced_accuracy",
+    ]
+    rows = []
+    for model_name, group in fold_results.groupby("model", sort=False):
+        row: dict[str, Any] = {
+            "model": model_name,
+            "tuned": bool(group["tuned"].iloc[0]),
+            "outer_folds": int(len(group)),
+            "cv_strategy": "Nested stratified 5-fold outer / 3-fold inner",
+            "training_time_seconds": float(group["training_time_seconds"].mean()),
+            "evaluation_time_seconds": float(group["evaluation_time_seconds"].mean()),
+        }
+        for metric in metric_names:
+            row[f"cv_{metric}_mean"] = float(group[metric].mean())
+            row[f"cv_{metric}_std"] = float(group[metric].std(ddof=1))
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def benchmark_models(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+    paths: dict[str, Path],
+) -> dict[str, Any]:
+    """Compare nested-CV models, select on outer folds, then evaluate the test set once."""
+    X_train = X_train.reset_index(drop=True)
+    y_train = y_train.reset_index(drop=True)
+    parameter_grids = _parameter_grids()
+    outer_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
+    fold_rows: list[dict[str, Any]] = []
     tuning_rows = []
-    for name in top_names:
-        search = GridSearchCV(
-            clone(pipelines[name]),
-            parameter_grids[name],
+    outer_models: list[dict[str, Pipeline]] = []
+    outer_validation: list[tuple[pd.DataFrame, pd.Series]] = []
+
+    for outer_fold, (train_indices, validation_indices) in enumerate(
+        outer_cv.split(X_train, y_train), start=1
+    ):
+        X_outer_train = X_train.iloc[train_indices]
+        y_outer_train = y_train.iloc[train_indices]
+        X_outer_validation = X_train.iloc[validation_indices]
+        y_outer_validation = y_train.iloc[validation_indices]
+        pipelines = model_pipelines(X_outer_train)
+        inner_cv = StratifiedKFold(
+            n_splits=3, shuffle=True, random_state=RANDOM_STATE + outer_fold
+        )
+        inner_folds = list(inner_cv.split(X_outer_train, y_outer_train))
+        fold_models: dict[str, Pipeline] = {}
+
+        def record_validation(
+            model_name: str,
+            estimator: Pipeline,
+            tuned: bool,
+            training_seconds: float,
+        ) -> None:
+            evaluation_started = time.perf_counter()
+            predictions = estimator.predict(X_outer_validation)
+            metrics = _classification_metrics(y_outer_validation, predictions)
+            evaluation_seconds = time.perf_counter() - evaluation_started
+            fold_rows.append(
+                {
+                    "outer_fold": outer_fold,
+                    "model": model_name,
+                    "tuned": tuned,
+                    **metrics,
+                    "training_time_seconds": training_seconds,
+                    "evaluation_time_seconds": evaluation_seconds,
+                }
+            )
+            fold_models[model_name] = estimator
+
+        for name, estimator in pipelines.items():
+            fitted_model = clone(estimator)
+            training_started = time.perf_counter()
+            fitted_model.fit(X_outer_train, y_outer_train)
+            training_seconds = time.perf_counter() - training_started
+            record_validation(name, fitted_model, False, training_seconds)
+
+        for name, parameter_grid in parameter_grids.items():
+            search = GridSearchCV(
+                clone(pipelines[name]),
+                parameter_grid,
+                scoring="f1_macro",
+                cv=inner_folds,
+                n_jobs=1,
+                refit=True,
+                error_score="raise",
+            )
+            training_started = time.perf_counter()
+            search.fit(X_outer_train, y_outer_train)
+            training_seconds = time.perf_counter() - training_started
+            tuned_name = f"{name} (tuned)"
+            record_validation(tuned_name, search.best_estimator_, True, training_seconds)
+            tuning_rows.append(
+                {
+                    "outer_fold": outer_fold,
+                    "model": name,
+                    "tuned_model": tuned_name,
+                    "inner_cv_best_macro_f1": float(search.best_score_),
+                    "best_parameters": json.dumps(search.best_params_, sort_keys=True),
+                }
+            )
+
+        outer_models.append(fold_models)
+        outer_validation.append((X_outer_validation, y_outer_validation))
+
+    fold_results = pd.DataFrame(fold_rows)
+    comparison = _aggregate_outer_results(fold_results).sort_values(
+        "cv_f1_macro_mean", ascending=False
+    ).reset_index(drop=True)
+    comparison = comparison.rename(
+        columns={
+            "cv_f1_macro_mean": "cv_macro_f1_mean",
+            "cv_f1_macro_std": "cv_macro_f1_std",
+            "cv_f1_weighted_mean": "cv_weighted_f1_mean",
+            "cv_f1_weighted_std": "cv_weighted_f1_std",
+        }
+    )
+    comparison.to_csv(paths["model_comparison"] / "model_comparison.csv", index=False)
+    fold_results.to_csv(paths["model_comparison"] / "outer_fold_results.csv", index=False)
+    tuning_table = pd.DataFrame(tuning_rows)
+    tuning_table.to_csv(paths["model_comparison"] / "tuning_results.csv", index=False)
+    selected_name = str(comparison.iloc[0]["model"])
+
+    final_pipelines = model_pipelines(X_train)
+    final_fit_started = time.perf_counter()
+    final_parameters: dict[str, Any] = {}
+    final_inner_cv_best_macro_f1: float | None = None
+    if selected_name.endswith(" (tuned)"):
+        base_name = selected_name.rsplit(" (", 1)[0]
+        final_inner_cv = StratifiedKFold(
+            n_splits=5, shuffle=True, random_state=RANDOM_STATE + 100
+        )
+        final_search = GridSearchCV(
+            clone(final_pipelines[base_name]),
+            parameter_grids[base_name],
             scoring="f1_macro",
-            cv=folds,
+            cv=list(final_inner_cv.split(X_train, y_train)),
             n_jobs=1,
             refit=True,
             error_score="raise",
         )
-        search.fit(X_train, y_train)
-        tuned_name = f"{name} (tuned)"
-        tuned_pipeline = search.best_estimator_
-        tuned_estimators[tuned_name] = tuned_pipeline
-        scores = _score_pipeline(tuned_pipeline, X_train, y_train, folds)
-        rows.append({"model": tuned_name, **scores, "tuned": True})
-        tuning_rows.append(
-            {
-                "model": name,
-                "tuned_model": tuned_name,
-                "best_cv_macro_f1": float(search.best_score_),
-                "best_parameters": json.dumps(search.best_params_, sort_keys=True),
-            }
-        )
+        final_search.fit(X_train, y_train)
+        final_model = final_search.best_estimator_
+        final_parameters = final_search.best_params_
+        final_inner_cv_best_macro_f1 = float(final_search.best_score_)
+    else:
+        final_model = clone(final_pipelines[selected_name])
+        final_model.fit(X_train, y_train)
+    final_fit_time = time.perf_counter() - final_fit_started
 
-    comparison = pd.DataFrame(rows).sort_values(
-        "cv_macro_f1_mean", ascending=False
-    ).reset_index(drop=True)
-    comparison.to_csv(paths["model_comparison"] / "model_comparison.csv", index=False)
-    pd.DataFrame(tuning_rows).to_csv(paths["model_comparison"] / "tuning_results.csv", index=False)
-    candidate_estimators = {**pipelines, **tuned_estimators}
-    selected_name = str(comparison.iloc[0]["model"])
-    final_model = clone(candidate_estimators[selected_name])
-    final_model.fit(X_train, y_train)
+    # The final test data is first used here, after CV selection and final fitting.
+    X_test = X_test.reset_index(drop=True)
+    y_test = y_test.reset_index(drop=True)
+    final_evaluation_started = time.perf_counter()
     y_pred = final_model.predict(X_test)
+    final_metrics = _classification_metrics(y_test, y_pred)
+    final_evaluation_time = time.perf_counter() - final_evaluation_started
     classes = sorted(y_train.astype(str).unique().tolist())
-
-    final_metrics = {
-        "model": selected_name,
-        "accuracy": float(accuracy_score(y_test, y_pred)),
-        "precision_macro": float(precision_score(y_test, y_pred, average="macro", zero_division=0)),
-        "recall_macro": float(recall_score(y_test, y_pred, average="macro", zero_division=0)),
-        "f1_macro": float(f1_score(y_test, y_pred, average="macro", zero_division=0)),
-        "f1_weighted": float(f1_score(y_test, y_pred, average="weighted", zero_division=0)),
-        "balanced_accuracy": float(balanced_accuracy_score(y_test, y_pred)),
-    }
+    final_metrics.update(
+        {
+            "model": selected_name,
+            "final_fit_time_seconds": float(final_fit_time),
+            "final_evaluation_time_seconds": float(final_evaluation_time),
+            "final_inner_cv_best_macro_f1": final_inner_cv_best_macro_f1,
+            "best_parameters": final_parameters,
+        }
+    )
     report = classification_report(
         y_test, y_pred, labels=classes, output_dict=True, zero_division=0
     )
@@ -627,7 +805,9 @@ def benchmark_models(
         ("cv_accuracy_mean", "Cross-validation accuracy"),
         ("cv_macro_f1_mean", "Cross-validation macro F1"),
         ("cv_weighted_f1_mean", "Cross-validation weighted F1"),
-        ("training_time_seconds", "Mean fold training time (seconds)"),
+        ("cv_balanced_accuracy_mean", "Cross-validation balanced accuracy"),
+        ("training_time_seconds", "Mean outer-fold training/search time (seconds)"),
+        ("evaluation_time_seconds", "Mean outer-fold evaluation time (seconds)"),
     ):
         fig, ax = plt.subplots(figsize=(11, 5))
         ordered = comparison.sort_values(metric, ascending=(metric == "training_time_seconds"))
@@ -657,8 +837,8 @@ def benchmark_models(
     error_pairs.to_csv(paths["model_comparison"] / "misclassification_pairs.csv", index=False)
     return {
         "comparison": comparison,
-        "initial_comparison": initial,
-        "tuning": pd.DataFrame(tuning_rows),
+        "fold_results": fold_results,
+        "tuning": tuning_table,
         "selected_name": selected_name,
         "model": final_model,
         "metrics": final_metrics,
@@ -670,30 +850,44 @@ def benchmark_models(
         "predictions": predictions,
         "error_pairs": error_pairs,
         "report": class_metrics,
+        "importance_evaluations": [
+            (fold_models[selected_name], X_validation, y_validation)
+            for fold_models, (X_validation, y_validation) in zip(
+                outer_models, outer_validation
+            )
+        ],
     }
 
 
 def explain_model(
     model_results: dict[str, Any],
-    X_test: pd.DataFrame,
-    y_test: pd.Series,
     paths: dict[str, Path],
 ) -> pd.DataFrame:
-    """Compute model-agnostic permutation importance on untouched test rows."""
-    importance = permutation_importance(
-        model_results["model"],
-        X_test,
-        y_test,
-        scoring="f1_macro",
-        n_repeats=10,
-        random_state=RANDOM_STATE,
-        n_jobs=1,
-    )
+    """Aggregate permutation importance over held-out outer training folds."""
+    fold_importances = []
+    for fold_index, (estimator, X_validation, y_validation) in enumerate(
+        model_results["importance_evaluations"]
+    ):
+        importance = permutation_importance(
+            estimator,
+            X_validation,
+            y_validation,
+            scoring="f1_macro",
+            n_repeats=10,
+            random_state=RANDOM_STATE + fold_index,
+            n_jobs=1,
+        )
+        fold_importances.append(importance.importances)
+    all_importances = np.concatenate(fold_importances, axis=1)
+    features = model_results["importance_evaluations"][0][1].columns
     table = pd.DataFrame(
         {
-            "feature": X_test.columns,
-            "importance_mean": importance.importances_mean,
-            "importance_std": importance.importances_std,
+            "feature": features,
+            "importance_mean": all_importances.mean(axis=1),
+            "importance_std": all_importances.std(axis=1, ddof=1),
+            "validation_folds": len(fold_importances),
+            "permutations_per_fold": 10,
+            "scoring": "f1_macro",
         }
     ).sort_values("importance_mean", ascending=False)
     table.to_csv(paths["feature_importance"] / "feature_importance.csv", index=False)
@@ -701,8 +895,11 @@ def explain_model(
     fig, ax = plt.subplots(figsize=(9, 7))
     top = table.head(10).sort_values("importance_mean")
     ax.barh(top["feature"], top["importance_mean"], xerr=top["importance_std"], color="#2878B5")
-    ax.set(title="Top 10 permutation importances (macro F1)", xlabel="Decrease in macro F1",
-           ylabel="Input feature")
+    ax.set(
+        title="Top 10 outer-fold permutation importances (macro F1)",
+        xlabel="Decrease in macro F1",
+        ylabel="Input feature",
+    )
     _save_figure(fig, paths["importance_figures"] / "permutation_importance_top10.png")
     return table
 
@@ -714,7 +911,7 @@ def export_powerbi_data(
     model_results: dict[str, Any],
     paths: dict[str, Path],
 ) -> None:
-    """Write clean record and overview tables for Power BI."""
+    """Write source-record and overview tables for Power BI."""
     records = X.copy()
     records[TARGET] = y.astype(str).values
     records.to_csv(paths["powerbi"] / "obesity_records_clean.csv", index=False)
@@ -732,14 +929,135 @@ def export_powerbi_data(
 
 
 def generate_comparison_interpretation(comparison: pd.DataFrame) -> str:
-    """Return a short interpretation based only on computed CV results."""
+    """Return an interpretation based only on nested-CV results."""
     best = comparison.iloc[0]
     baseline = comparison.loc[comparison["model"] == "Dummy"]
     baseline_score = float(baseline.iloc[0]["cv_macro_f1_mean"]) if not baseline.empty else 0.0
     delta = float(best["cv_macro_f1_mean"]) - baseline_score
     return (
-        f"Highest mean CV macro-F1: {best['model']} "
+        f"Highest mean outer-fold macro-F1: {best['model']} "
         f"({best['cv_macro_f1_mean']:.3f} +/- {best['cv_macro_f1_std']:.3f}). "
         f"This is {delta:.3f} above the Dummy baseline. "
-        "The final test set remains separate from cross-validation and tuning."
+        "Hyperparameters were selected within each outer training fold; the final test set "
+        "was not used for selection or tuning."
+    )
+
+
+def generate_analytical_interpretation(
+    X: pd.DataFrame,
+    statistical_results: dict[str, pd.DataFrame],
+    model_results: dict[str, Any],
+    importance: pd.DataFrame,
+) -> str:
+    """Summarize correlations, corrected tests, errors, and importance from computed outputs."""
+    numeric = X.select_dtypes(include=[np.number]).columns.tolist()
+    pearson = X[numeric].corr(method="pearson")
+    spearman = X[numeric].corr(method="spearman")
+    correlation_pairs = []
+    for first_index, first in enumerate(numeric):
+        for second in numeric[first_index + 1 :]:
+            pearson_value = pearson.loc[first, second]
+            if pd.notna(pearson_value):
+                correlation_pairs.append(
+                    (first, second, float(pearson_value), float(spearman.loc[first, second]))
+                )
+    correlation_pairs.sort(key=lambda item: abs(item[2]), reverse=True)
+    correlation_text = "; ".join(
+        f"{first}-{second}: Pearson {pearson_value:.3f}, Spearman {spearman_value:.3f}"
+        for first, second, pearson_value, spearman_value in correlation_pairs[:3]
+    ) or "No numeric feature pairs were available."
+
+    def significant_findings(
+        table: pd.DataFrame, effect_column: str, effect_label: str
+    ) -> str:
+        significant = table.loc[table["p_value_adjusted"] < 0.05].head(3)
+        if significant.empty:
+            return "No features passed the 0.05 Benjamini-Hochberg adjusted threshold."
+        findings = []
+        for _, row in significant.iterrows():
+            p_value = (
+                "< floating-point resolution"
+                if bool(row.get("p_value_underflow", False))
+                else f"{row['p_value_adjusted']:.3g}"
+            )
+            findings.append(
+                f"{row['feature']} (adjusted p {p_value}, "
+                f"{effect_label}={row[effect_column]:.3f})"
+            )
+        return "; ".join(findings)
+
+    numeric_findings = significant_findings(
+        statistical_results["numeric_tests"],
+        "effect_size_epsilon_squared",
+        "epsilon-squared",
+    )
+    categorical_findings = significant_findings(
+        statistical_results["categorical_tests"],
+        "effect_size_cramers_v",
+        "Cramer's V",
+    )
+
+    class_metrics = model_results["class_metrics"]
+    class_lines = []
+    for obesity_class in OBESITY_CLASS_ORDER:
+        if obesity_class in class_metrics.index:
+            row = class_metrics.loc[obesity_class]
+            class_lines.append(
+                f"{obesity_class}: P={row['precision']:.3f}, R={row['recall']:.3f}, "
+                f"F1={row['f1-score']:.3f} (n={int(row['support'])})"
+            )
+    class_text = "; ".join(class_lines)
+
+    errors = model_results["error_pairs"].head(5)
+    if errors.empty:
+        error_text = "No test-set errors were observed."
+        adjacency_text = "There were no errors to assess for adjacency."
+    else:
+        error_text = "; ".join(
+            f"{row['actual_class']} -> {row['predicted_class']}: {int(row['count'])}"
+            for _, row in errors.iterrows()
+        )
+        class_positions = {label: index for index, label in enumerate(OBESITY_CLASS_ORDER)}
+        total_errors = int(model_results["error_pairs"]["count"].sum())
+        adjacent_errors = int(
+            sum(
+                int(row["count"])
+                for _, row in model_results["error_pairs"].iterrows()
+                if abs(
+                    class_positions.get(row["actual_class"], -100)
+                    - class_positions.get(row["predicted_class"], 100)
+                )
+                == 1
+            )
+        )
+        adjacency_text = (
+            f"{adjacent_errors} of {total_errors} errors were between adjacent ordered labels. "
+            "This pattern is compatible with overlapping category boundaries, but does not "
+            "establish why; any non-adjacent errors should also be inspected."
+            if adjacent_errors
+            else "No errors were between adjacent ordered labels; neighbouring-label overlap "
+            "does not explain this holdout's observed errors."
+        )
+
+    top_features = importance.head(10)
+    importance_text = "; ".join(
+        f"{row['feature']} ({row['importance_mean']:.3f} +/- {row['importance_std']:.3f})"
+        for _, row in top_features.iterrows()
+    )
+    return "\n".join(
+        [
+            "Numerical correlations (largest absolute Pearson pairs; Spearman shown alongside): "
+            + correlation_text,
+            "Numeric Kruskal-Wallis findings after Benjamini-Hochberg correction: "
+            + numeric_findings,
+            "Categorical association findings after correction: " + categorical_findings,
+            "Class-wise held-out metrics: " + class_text,
+            "Most frequent held-out error pairs: " + error_text,
+            adjacency_text,
+            "Training-only outer-fold permutation importance (macro-F1 decrease): "
+            + importance_text,
+            "Weight and Height importance describes prediction on this dataset, not causation or "
+            "medical risk; their relationship to the obesity-label definition may make the task "
+            "easier than lifestyle-only prediction.",
+        ]
     )

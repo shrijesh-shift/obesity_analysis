@@ -1,9 +1,17 @@
 {
-  "model": "Gradient Boosting (tuned)",
   "accuracy": 0.9856459330143541,
   "precision_macro": 0.9849924870724821,
   "recall_macro": 0.9855540449525412,
   "f1_macro": 0.98523665575114,
   "f1_weighted": 0.9856918221594092,
-  "balanced_accuracy": 0.9855540449525412
+  "balanced_accuracy": 0.9855540449525412,
+  "model": "Gradient Boosting (tuned)",
+  "final_fit_time_seconds": 217.1408031000028,
+  "final_evaluation_time_seconds": 0.06920410000020638,
+  "final_inner_cv_best_macro_f1": 0.9525802277076953,
+  "best_parameters": {
+    "model__learning_rate": 0.1,
+    "model__max_depth": 3,
+    "model__n_estimators": 150
+  }
 }
